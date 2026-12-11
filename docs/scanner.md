@@ -37,6 +37,7 @@ npx mandat scan-config .mcp.json --src ./server # specific files, plus a static 
 **Client configs** are checked for:
 - unpinned `npx` / `uvx` / `pipx` packages and `@latest`;
 - known-malicious package versions and likely typosquats;
+- deprecated, unmaintained servers, such as the archived `@modelcontextprotocol/server-*` reference servers that coding agents still install;
 - servers launched through a shell, and `curl | sh`;
 - plaintext secrets and static bearer tokens;
 - servers listening on `0.0.0.0`, broad filesystem roots, and privileged Docker containers.
@@ -69,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: vosidov-msaid/Mandat@v0.1.5      # pin a release tag (or a commit SHA)
+      - uses: vosidov-msaid/Mandat@v0.2.0      # pin a release tag (or a commit SHA)
         id: scan
         with:
           configs: .mcp.json .vscode/mcp.json
@@ -82,6 +83,37 @@ jobs:
 ```
 
 Inputs: `configs` (space-separated files), `src` (source directory), `url` (a live endpoint to scan), and `fail-on`.
+
+## pre-commit hook
+
+With [pre-commit](https://pre-commit.com), every commit that changes an MCP client config (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `claude_desktop_config.json`, `mcp_config.json`) is scanned, and high or critical findings block the commit:
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/vosidov-msaid/Mandat
+    rev: v0.3.0          # a release tag; each one runs the npm package of the same version
+    hooks:
+      - id: mandat-scan-config
+```
+
+It needs Node.js 20 or newer on the machine. The hook is available from v0.3.0.
+
+## GitLab CI
+
+```yaml
+# .gitlab-ci.yml
+mandat-scan:
+  image: node:24-alpine
+  script:
+    - npx --yes mandat@0.2.0 scan-config .mcp.json --format sarif --out mandat.sarif --fail-on none
+    - npx --yes mandat@0.2.0 scan-config .mcp.json --fail-on high
+  artifacts:
+    when: always
+    paths: [mandat.sarif]
+```
+
+The first line saves a SARIF report as a job artifact; the second prints the findings and fails the job on high or critical ones. List your own config files in place of `.mcp.json`, and add `--src <dir>` to scan your server's source too.
 
 ## Scanner web page
 
@@ -98,6 +130,25 @@ It is built to be hosted publicly, where strangers choose the URLs:
 - **Rate-limited.** 10 scans per client IP every 10 minutes, and 4 concurrent scans. Behind a proxy, use `--client-ip-header <header>` (for example `fly-client-ip`) or `--trust-proxy`.
 - **No injection from reports.** Report text comes from the scanned server, so it is rendered as text only, under a strict Content Security Policy.
 - **Pasted configs are only parsed,** never executed. Reports are kept in memory for 7 days.
+
+## Deploy the web page on Cloudflare
+
+[`deploy/cloudflare/`](../deploy/cloudflare) runs the repository's [`Dockerfile`](../Dockerfile) on Cloudflare Containers, behind a small Worker:
+- every request goes to one container, because reports and rate limits live in its memory;
+- rate limiting uses the visitor's address from Cloudflare (`CF-Connecting-IP`), which visitors cannot forge;
+- after 6 hours without traffic (Cloudflare's maximum) the container stops, and the next request starts it again in a few seconds. Share links from before then expire.
+
+You need the Workers Paid plan (Containers are not on the Free plan), and the domain's DNS on Cloudflare. Cloudflare builds the image, so you don't need Docker:
+
+1. In [`wrangler.jsonc`](../deploy/cloudflare/wrangler.jsonc), set `routes` to your hostname. Delete any existing DNS record for that hostname: Cloudflare creates it.
+2. In the dashboard: **Workers & Pages → Create → Import a repository**, then choose your fork of this repository:
+   - **Worker name:** `mandat-scanner` (it must match `name` in `wrangler.jsonc`)
+   - **Root directory:** `deploy/cloudflare`
+   - **Build command:** leave empty
+   - **Deploy command:** `npx --yes wrangler@4.161.0 deploy`
+3. Every push to the production branch builds and deploys again.
+
+With Docker installed you can also deploy from your machine: `cd deploy/cloudflare && npx --yes wrangler@4.161.0 deploy`.
 
 ## Deploy the web page on Fly.io
 
